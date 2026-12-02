@@ -1,0 +1,91 @@
+
+name: TCA Streamlit App Monitor
+
+on:
+  schedule:
+    - cron: "0 */8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Visit all 11 apps
+        env:
+          APP_URLS: ${{ vars.STREAMLIT_APP_URLS }}
+        run: |
+          cat > monitor.py <<'PY'
+          import os
+          from playwright.sync_api import sync_playwright
+
+          urls = [
+              u.strip()
+              for u in os.environ.get("APP_URLS", "").replace(",", "\n").splitlines()
+              if u.strip()
+          ]
+
+          if not urls:
+              raise SystemExit("Missing STREAMLIT_APP_URLS repository variable.")
+
+          failures = []
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+
+              for url in urls:
+                  page = browser.new_page()
+                  try:
+                      print(f"Checking {url}")
+                      response = page.goto(
+                          url,
+                          wait_until="domcontentloaded",
+                          timeout=120000
+                      )
+
+                      try:
+                          page.get_by_role(
+                              "button",
+                              name="Yes, get this app back up!",
+                              exact=False
+                          ).click(timeout=10000)
+                          page.wait_for_timeout(20000)
+                      except Exception:
+                          pass
+
+                      status = response.status if response else "No response"
+                      print(f"Completed: {url} | HTTP {status}")
+
+                      if response and response.status >= 400:
+                          failures.append(url)
+
+                  except Exception as error:
+                      print(f"Failed: {url} | {error}")
+                      failures.append(url)
+                  finally:
+                      page.close()
+
+              browser.close()
+
+          print(f"Visited {len(urls)} apps.")
+          if failures:
+              print("Unreachable or failed apps:")
+              print("\n".join(failures))
+              raise SystemExit(1)
+          PY
+
+          python monitor.py
